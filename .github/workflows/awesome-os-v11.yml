@@ -32,16 +32,15 @@ jobs:
         run: |
           set -euo pipefail
           make -C c portable -j"$(nproc)"
-          make -C c qpack-inspect iobench iq3 rans -j"$(nproc)"
+          make -C c qpack-inspect iobench iq3 rans ARCH=x86-64-v3 -j"$(nproc)"
 
       - name: Run C unit gates & native binary smoke checks
         shell: bash
         run: |
           set -euo pipefail
-          make -C c tests/test_ggml_quants tests/test_gguf_c tests/test_gq_dot -j"$(nproc)"
-          ./c/tests/test_ggml_quants
-          ./c/tests/test_gguf_c
-          ./c/tests/test_gq_dot
+          make -C c tests/test_gsgemv tests/test_kv16 ARCH=x86-64-v3 -j"$(nproc)"
+          ./c/tests/test_gsgemv
+          ./c/tests/test_kv16
 
           set +e
           COLI_OUT="$(COLI_NO_OMP_TUNE=1 ./c/colibri 2>&1)"
