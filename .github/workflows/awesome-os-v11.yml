@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   verify-awesome-os-bridge:
     runs-on: ubuntu-latest
@@ -16,3 +19,108 @@ jobs:
           node-version: '24'
       - name: Run Awesome-OS v11 CAS & LumiBERT Bridge Tests
         run: node --test awesome-os/colibri-v11-bridge.test.mts
+
+  build-and-release:
+    name: Build Native Colibri Binaries & Publish Holo v11 Release
+    needs: verify-awesome-os-bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build native colibri portable binary, tools, and shared libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C c portable -j"$(nproc)"
+          make -C c qpack-inspect iobench iq3 rans -j"$(nproc)"
+
+      - name: Run C unit gates & native binary smoke checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C c tests/test_ggml_quants tests/test_gguf_c tests/test_gq_dot -j"$(nproc)"
+          ./c/tests/test_ggml_quants
+          ./c/tests/test_gguf_c
+          ./c/tests/test_gq_dot
+
+          set +e
+          COLI_OUT="$(COLI_NO_OMP_TUNE=1 ./c/colibri 2>&1)"
+          set -e
+          echo "$COLI_OUT"
+          echo "$COLI_OUT" | grep -q "GLM-5.2"
+
+          python3 -c "import ctypes; ctypes.CDLL('./c/tools/librans_c.so'); ctypes.CDLL('./c/tools/libiq3.so'); print('colibri shared libs verified')"
+
+      - name: Package tarball, SHA512SUMS.txt, and holo-v11-manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf staging dist
+          mkdir -p staging dist
+
+          cp -a c/colibri c/qpack-inspect c/iobench c/tools/libiq3.so c/tools/librans_c.so staging/
+
+          (
+            cd staging
+            find . -maxdepth 1 -type f ! -name 'SHA512SUMS.txt' ! -name 'holo-v11-manifest.json' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs sha512sum > SHA512SUMS.txt
+          )
+
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, datetime
+
+          staging = pathlib.Path("staging")
+          files = []
+          for p in sorted(staging.iterdir()):
+              if p.name in ("SHA512SUMS.txt", "holo-v11-manifest.json") or not p.is_file():
+                  continue
+              h = hashlib.sha512()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              files.append({
+                  "name": p.name,
+                  "type": "file",
+                  "bytes": p.stat().st_size,
+                  "sha512": h.hexdigest(),
+              })
+
+          manifest = {
+              "schema": "holo-v11-manifest/v1",
+              "repo": os.environ["GITHUB_REPOSITORY"],
+              "tag": "v11-colibri-latest",
+              "commit": os.environ["GITHUB_SHA"],
+              "target": "linux-x86_64-v3",
+              "built_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "artifacts": files,
+          }
+          out = json.dumps(manifest, indent=2) + "\n"
+          (staging / "holo-v11-manifest.json").write_text(out, encoding="utf-8")
+          pathlib.Path("dist/holo-v11-manifest.json").write_text(out, encoding="utf-8")
+          PY
+
+          tar -C staging -czf dist/colibri-linux-x86_64-holo-v11.tar.gz .
+          (
+            cd dist
+            sha512sum colibri-linux-x86_64-holo-v11.tar.gz holo-v11-manifest.json > SHA512SUMS.txt
+            cat SHA512SUMS.txt
+            ls -lh
+          )
+
+      - name: Upload GitHub Release (v11-colibri-latest)
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v11-colibri-latest"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" dist/* -R "${{ github.repository }}" \
+              --title "Colibri Holo v11 ($TAG)" \
+              --notes "Native Linux x86_64-v3 Colibri engine + tools + shared libs + SHA512SUMS.txt + holo-v11-manifest.json built from ${{ github.sha }}."
+          fi
+          gh release view "$TAG" -R "${{ github.repository }}"
