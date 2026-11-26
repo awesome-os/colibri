@@ -1,0 +1,18 @@
+name: CI — Awesome-OS Colibri (v11 CAS Bridge & LumiBERT 2.8ms)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify-awesome-os-bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run Awesome-OS v11 CAS & LumiBERT Bridge Tests
+        run: node --test awesome-os/colibri-v11-bridge.test.mts
